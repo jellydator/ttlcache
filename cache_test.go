@@ -1013,6 +1013,50 @@ func Test_Cache_GetOrSetFunc(t *testing.T) {
 				}
 			},
 		},
+		"GetOrSetFunc while a short-lived value written by the value function expires": {
+			Run: func(t *testing.T) {
+				// a value written during fn can expire at any moment; a
+				// call that misses it must wait for fn instead of starting
+				// a second value function for the same key
+				for i := 0; i < 2000; i++ {
+					cache := New[string, string]()
+
+					var running, overlapped atomic.Bool
+					written := make(chan struct{})
+					done := make(chan struct{})
+
+					go func() {
+						defer close(done)
+						cache.GetOrSetFunc("key", func() string {
+							running.Store(true)
+							defer running.Store(false)
+
+							cache.Set("key", "short", time.Microsecond+time.Duration(i)*time.Nanosecond)
+							close(written)
+							time.Sleep(50 * time.Microsecond)
+
+							return "first"
+						})
+					}()
+
+					<-written
+					for j := 0; j < 20; j++ {
+						cache.GetOrSetFunc("key", func() string {
+							if running.Load() {
+								overlapped.Store(true)
+							}
+
+							return "second"
+						})
+					}
+					<-done
+
+					if overlapped.Load() {
+						t.Fatalf("a second value function ran while the first was running (iteration %d)", i)
+					}
+				}
+			},
+		},
 		"GetOrSetFunc after a value function panicked": {
 			Run: func(t *testing.T) {
 				cache := New[string, string]()

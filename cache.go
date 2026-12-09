@@ -447,23 +447,24 @@ func (c *Cache[K, V]) GetOrSetFunc(key K, fn func() V, opts ...Option[K, V]) (*I
 	for {
 		c.items.mu.Lock()
 
+		elem := c.getWithOpts(key, false, opts...)
+		if elem != nil {
+			// the key exists, even if it was written (e.g. by Set)
+			// while another call's fn is still running
+			c.items.mu.Unlock()
+			return elem, true
+		}
+
 		wait, ok := c.items.pending[key]
-		if !ok || c.get(key, false, false) != nil {
-			// nothing is being created, or the key was already
-			// written (e.g. by Set) while fn is running: no need
-			// to wait for fn
+		if !ok {
+			// nothing is being created: create it below, still
+			// holding the lock taken for the lookup above
 			break
 		}
 
 		// another call is already creating the value for this key
 		c.items.mu.Unlock()
 		<-wait
-	}
-
-	elem := c.getWithOpts(key, false, opts...)
-	if elem != nil {
-		c.items.mu.Unlock()
-		return elem, true
 	}
 
 	if c.items.pending == nil {
