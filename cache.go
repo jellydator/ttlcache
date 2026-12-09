@@ -444,21 +444,37 @@ func (c *Cache[K, V]) GetOrSet(key K, value V, opts ...Option[K, V]) (*Item[K, V
 // fn must not call GetOrSetFunc (or GetOrSet) for its own key unless it
 // has written that key first: the nested call would wait for fn itself.
 func (c *Cache[K, V]) GetOrSetFunc(key K, fn func() V, opts ...Option[K, V]) (*Item[K, V], bool) {
+	getOpts := options[K, V]{
+		disableTouchOnHit: c.options.disableTouchOnHit,
+	}
+	getOpts = applyOptions(getOpts, opts...) // used only to update disableTouchOnHit
+
 	for {
 		c.items.mu.Lock()
 
-		elem := c.getWithOpts(key, false, opts...)
-		if elem != nil {
+		if elem := c.get(key, !getOpts.disableTouchOnHit, false); elem != nil {
 			// the key exists, even if it was written (e.g. by Set)
 			// while another call's fn is still running
+			item := elem.Value.(*Item[K, V])
 			c.items.mu.Unlock()
-			return elem, true
+
+			c.metricsMu.Lock()
+			c.metrics.Hits++
+			c.metricsMu.Unlock()
+
+			return item, true
 		}
 
 		wait, ok := c.items.pending[key]
 		if !ok {
-			// nothing is being created: create it below, still
-			// holding the lock taken for the lookup above
+			// nothing is being created: this call creates it below,
+			// still holding the lock taken for the lookup above.
+			// Only this call counts as a miss; calls that wait for
+			// it count as a hit once the value is there.
+			c.metricsMu.Lock()
+			c.metrics.Misses++
+			c.metricsMu.Unlock()
+
 			break
 		}
 

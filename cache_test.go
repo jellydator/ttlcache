@@ -1057,6 +1057,46 @@ func Test_Cache_GetOrSetFunc(t *testing.T) {
 				}
 			},
 		},
+		"GetOrSetFunc metrics with a waiting call": {
+			Run: func(t *testing.T) {
+				// only the call that runs the value function is a miss;
+				// a call that waits for it and then gets the value is a hit
+				cache := New[string, string]()
+
+				started := make(chan struct{})
+				release := make(chan struct{})
+				created := make(chan struct{})
+
+				go func() {
+					defer close(created)
+					cache.GetOrSetFunc("key", func() string {
+						close(started)
+						<-release
+
+						return "value"
+					})
+				}()
+
+				<-started
+
+				waited := make(chan *Item[string, string])
+				go func() {
+					item, _ := cache.GetOrSetFunc("key", func() string {
+						return "unused"
+					})
+					waited <- item
+				}()
+
+				time.Sleep(50 * time.Millisecond) // let the second call start waiting
+				close(release)
+				<-created
+
+				item := <-waited
+				require.NotNil(t, item)
+				assert.Equal(t, "value", item.Value())
+				assert.Equal(t, Metrics{Insertions: 1, Hits: 1, Misses: 1}, cache.Metrics())
+			},
+		},
 		"GetOrSetFunc after a value function panicked": {
 			Run: func(t *testing.T) {
 				cache := New[string, string]()
