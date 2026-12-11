@@ -250,50 +250,43 @@ func (c *Cache[K, V]) get(key K, touch bool, includeExpired bool) *list.Element 
 	return elem
 }
 
-// getWithOpts wraps the get method, applies the given options, and updates
-// the metrics.
-// It returns nil if the item is not found or is expired.
-// If 'lockAndLoad' is set to true, the mutex is locked before calling the
-// get method and unlocked after it returns. It also indicates that the
-// loader should be used to load external data when the get method returns
-// a nil value and the mutex is unlocked.
-// If 'lockAndLoad' is set to false, neither the mutex nor the loader is
-// used.
-func (c *Cache[K, V]) getWithOpts(key K, lockAndLoad bool, opts ...Option[K, V]) *Item[K, V] {
-	getOpts := options[K, V]{
+func (c *Cache[K, V]) getOptions(opts ...Option[K, V]) options[K, V] {
+	return applyOptions(options[K, V]{
 		loader:            c.options.loader,
 		disableTouchOnHit: c.options.disableTouchOnHit,
-	}
+	}, opts...)
+}
 
-	getOpts = applyOptions(getOpts, opts...)
-
-	if lockAndLoad {
+// lookup gets a cached item and records a hit or miss without calling a loader.
+// The caller must hold the items lock if lock is false.
+func (c *Cache[K, V]) lookup(key K, lock, touch bool) *Item[K, V] {
+	if lock {
 		c.items.mu.Lock()
 	}
 
-	elem := c.get(key, !getOpts.disableTouchOnHit, false)
+	elem := c.get(key, touch, false)
 
-	if lockAndLoad {
+	if lock {
 		c.items.mu.Unlock()
 	}
 
+	c.metricsMu.Lock()
+	defer c.metricsMu.Unlock()
 	if elem == nil {
-		c.metricsMu.Lock()
 		c.metrics.Misses++
-		c.metricsMu.Unlock()
-
-		if lockAndLoad && getOpts.loader != nil {
-			return getOpts.loader.Load(c, key)
-		}
-
 		return nil
 	}
-
-	c.metricsMu.Lock()
 	c.metrics.Hits++
-	c.metricsMu.Unlock()
-
 	return elem.Value.(*Item[K, V])
+}
+
+func (c *Cache[K, V]) getWithOpts(key K, lockAndLoad bool, opts ...Option[K, V]) *Item[K, V] {
+	getOpts := c.getOptions(opts...)
+	item := c.lookup(key, lockAndLoad, !getOpts.disableTouchOnHit)
+	if item == nil && lockAndLoad && getOpts.loader != nil {
+		return getOpts.loader.Load(c, key)
+	}
+	return item
 }
 
 // evict deletes items from the cache.
@@ -385,6 +378,28 @@ func (c *Cache[K, V]) Set(key K, value V, ttl time.Duration) *Item[K, V] {
 // If the item is not found, a nil value is returned.
 func (c *Cache[K, V]) Get(key K, opts ...Option[K, V]) *Item[K, V] {
 	return c.getWithOpts(key, true, opts...)
+}
+
+// GetContext is like Get, but passes ctx to a context-aware loader on a miss
+// and returns its error. A cache hit does not depend on ctx. On a miss, an
+// already canceled context prevents loading. A regular Loader can still be
+// used, but cannot be canceled once it starts.
+func (c *Cache[K, V]) GetContext(ctx context.Context, key K, opts ...Option[K, V]) (*Item[K, V], error) {
+	getOpts := c.getOptions(opts...)
+	item := c.lookup(key, true, !getOpts.disableTouchOnHit)
+	if item != nil {
+		return item, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if loader, ok := getOpts.loader.(LoaderContext[K, V]); ok {
+		return loader.LoadContext(ctx, c, key)
+	}
+	if getOpts.loader != nil {
+		return getOpts.loader.Load(c, key), nil
+	}
+	return nil, nil
 }
 
 // Delete deletes an item from the cache. If the item associated with
@@ -885,6 +900,29 @@ type LoaderFunc[K comparable, V any] func(*Cache[K, V], K) *Item[K, V]
 // It returns nil if the item is not found/valid.
 func (l LoaderFunc[K, V]) Load(c *Cache[K, V], key K) *Item[K, V] {
 	return l(c, key)
+}
+
+// LoaderContext handles missing data loading with a caller's context.
+type LoaderContext[K comparable, V any] interface {
+	// LoadContext may access or update c. It returns nil, nil for an absent item.
+	LoadContext(ctx context.Context, c *Cache[K, V], key K) (*Item[K, V], error)
+}
+
+// LoaderContextFunc adapts a function to LoaderContext.
+type LoaderContextFunc[K comparable, V any] func(context.Context, *Cache[K, V], K) (*Item[K, V], error)
+
+// LoadContext invokes the loader function.
+func (l LoaderContextFunc[K, V]) LoadContext(ctx context.Context, c *Cache[K, V], key K) (*Item[K, V], error) {
+	return l(ctx, c, key)
+}
+
+type loaderContextAdapter[K comparable, V any] struct {
+	LoaderContext[K, V]
+}
+
+func (l loaderContextAdapter[K, V]) Load(c *Cache[K, V], key K) *Item[K, V] {
+	item, _ := l.LoadContext(context.Background(), c, key)
+	return item
 }
 
 // SuppressedLoader wraps another Loader and suppresses duplicate

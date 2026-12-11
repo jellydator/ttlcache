@@ -153,6 +153,11 @@ func main() {
 }
 ```
 
+If a load should follow a request's deadline or return an error, configure
+`WithLoaderContext` and call `GetContext`. Cache hits do not call the loader.
+Using `Get` with the same cache calls the loader with a background context
+and discards its error.
+
 When multiple goroutines request the same missing item at once, the
 loader normally runs once for each of them. Wrapping it with
 `ttlcache.NewSuppressedLoader()` ensures that only one load operation

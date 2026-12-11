@@ -77,6 +77,17 @@ func WithLoader[K comparable, V any](l Loader[K, V]) Option[K, V] {
 	})
 }
 
+// WithLoaderContext sets a context-aware loader for the cache or for one
+// lookup. It replaces a loader configured with WithLoader and vice versa.
+// Operations without a context call it with context.Background and discard
+// its error. Pass nil to disable loading for the current scope.
+func WithLoaderContext[K comparable, V any](l LoaderContext[K, V]) Option[K, V] {
+	if l == nil {
+		return WithLoader[K, V](nil)
+	}
+	return WithLoader[K, V](loaderContextAdapter[K, V]{l})
+}
+
 // WithDisableTouchOnHit prevents the cache instance from
 // extending/touching an item's expiration timestamp when it is being
 // retrieved.
