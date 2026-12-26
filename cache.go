@@ -92,9 +92,14 @@ func New[K comparable, V any](opts ...Option[K, V]) *Cache[K, V] {
 // before any item mutations.
 // Not safe for concurrent use by multiple goroutines without additional
 // locking.
-func (c *Cache[K, V]) updateExpirations(fresh bool, elem *list.Element, oldExpiresAt time.Time) {
+func (c *Cache[K, V]) updateExpirations(elem *list.Element, oldExpiresAt time.Time) {
+	item := elem.Value.(*Item[K, V])
+	if item.expiresAt.IsZero() {
+		c.items.expQueue.remove(elem)
+		return
+	}
 
-	if fresh {
+	if item.queueIndex == -1 {
 		c.items.expQueue.push(elem)
 	} else {
 		c.items.expQueue.update(elem)
@@ -155,7 +160,7 @@ func (c *Cache[K, V]) set(key K, value V, ttl time.Duration) *Item[K, V] {
 
 		item.update(value, ttl)
 
-		c.updateExpirations(false, elem, oldExpiresAt)
+		c.updateExpirations(elem, oldExpiresAt)
 
 		if c.options.maxCost != 0 {
 			c.cost = c.cost - oldItemCost + item.cost
@@ -196,7 +201,7 @@ func (c *Cache[K, V]) set(key K, value V, ttl time.Duration) *Item[K, V] {
 	item := NewItemWithOpts(key, value, ttl, c.options.itemOpts...)
 	elem = c.items.lru.PushFront(item)
 	c.items.values[key] = elem
-	c.updateExpirations(true, elem, oldExpiresAt)
+	c.updateExpirations(elem, oldExpiresAt)
 
 	if c.options.maxCost != 0 {
 		c.cost += item.cost
@@ -244,7 +249,7 @@ func (c *Cache[K, V]) get(key K, touch bool, includeExpired bool) *list.Element 
 		}
 
 		item.touch()
-		c.updateExpirations(false, elem, oldExpiresAt)
+		c.updateExpirations(elem, oldExpiresAt)
 	}
 
 	return elem
@@ -524,9 +529,9 @@ func (c *Cache[K, V]) Len() int {
 	c.items.mu.RLock()
 	defer c.items.mu.RUnlock()
 
-	total := c.items.expQueue.Len()
-	if total == 0 {
-		return 0
+	total := len(c.items.values)
+	if c.items.expQueue.isEmpty() {
+		return total
 	}
 
 	// search the heap-based expQueue by BFS
@@ -549,7 +554,7 @@ func (c *Cache[K, V]) Len() int {
 
 			for i := 1; i <= 2; i++ {
 				idx := 2*pop + i
-				if idx >= total {
+				if idx >= c.items.expQueue.Len() {
 					break
 				}
 
