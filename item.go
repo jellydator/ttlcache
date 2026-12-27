@@ -42,7 +42,7 @@ type Item[K comparable, V any] struct {
 	value         V
 	ttl           time.Duration
 	expiresAt     time.Time
-	queueIndex    int
+	queueIndex    int // -1 when the item is not in the expiration queue
 	version       int64
 	calculateCost CostFunc[K, V]
 	cost          uint64
@@ -63,6 +63,7 @@ func NewItemWithOpts[K comparable, V any](key K, value V, ttl time.Duration, opt
 		key:           key,
 		value:         value,
 		ttl:           ttl,
+		queueIndex:    -1,
 		version:       -1,
 		calculateCost: func(item CostItem[K, V]) uint64 { return 0 },
 	}

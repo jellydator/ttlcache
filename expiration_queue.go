@@ -35,7 +35,9 @@ func (q *expirationQueue[K, V]) push(elem *list.Element) {
 // remove removes an item from the queue and updates the order of its
 // elements.
 func (q *expirationQueue[K, V]) remove(elem *list.Element) {
-	heap.Remove(q, elem.Value.(*Item[K, V]).queueIndex)
+	if idx := elem.Value.(*Item[K, V]).queueIndex; idx >= 0 {
+		heap.Remove(q, idx)
+	}
 }
 
 // Len returns the total number of items in the queue.

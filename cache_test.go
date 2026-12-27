@@ -139,11 +139,12 @@ func Test_Cache_updateExpirations(t *testing.T) {
 
 			elem := &list.Element{
 				Value: &Item[string, string]{
-					expiresAt: c.NewExpiresAt,
+					expiresAt:  c.NewExpiresAt,
+					queueIndex: -1,
 				},
 			}
 
-			if !c.EmptyQueue {
+			if !c.EmptyQueue && !c.OldExpiresAt.IsZero() {
 				if !c.SingleItem {
 					cache.items.expQueue.push(&list.Element{
 						Value: &Item[string, string]{
@@ -168,7 +169,7 @@ func Test_Cache_updateExpirations(t *testing.T) {
 			if !c.EmptyQueue {
 				oldExpiresAt = c.OldExpiresAt
 			}
-			cache.updateExpirations(c.Fresh, elem, oldExpiresAt)
+			cache.updateExpirations(elem, oldExpiresAt)
 
 			var res time.Duration
 
@@ -415,7 +416,8 @@ func Test_Cache_set(t *testing.T) {
 			default:
 				assert.Equal(t, c.TTL, item.ttl)
 				assert.Zero(t, item.expiresAt)
-				assert.NotEqual(t, c.Key, cache.items.expQueue[0].Value.(*Item[string, string]).key)
+				assert.Equal(t, -1, item.queueIndex)
+				assert.Len(t, cache.items.expQueue, total-1)
 			}
 
 			if c.ExpectedTimerNotification > 0 {
@@ -641,6 +643,35 @@ func Test_Cache_Set(t *testing.T) {
 	item = cache.Set("test1", "value123", time.Minute)
 	require.NotNil(t, item)
 	assert.Same(t, item, cache.items.values["test1"].Value)
+
+	cc := map[string]struct {
+		InitialTTL time.Duration
+		NewTTL     time.Duration
+		Queued     bool
+	}{
+		"Disable expiration":                {time.Hour, NoTTL, false},
+		"Enable expiration":                 {NoTTL, time.Hour, true},
+		"Keep a non-expiring item":          {NoTTL, PreviousOrDefaultTTL, false},
+		"Use a cache without a default TTL": {time.Hour, DefaultTTL, false},
+	}
+	for cn, c := range cc {
+		t.Run(cn, func(t *testing.T) {
+			cache := New[string, string]()
+			cache.Set("key", "old", c.InitialTTL)
+			item := cache.Set("key", "new", c.NewTTL)
+			assert.Equal(t, 1, cache.Len())
+			if c.Queued {
+				require.Len(t, cache.items.expQueue, 1)
+				assert.Same(t, item, cache.items.expQueue[0].Value)
+			} else {
+				assert.Empty(t, cache.items.expQueue)
+			}
+
+			cache.Delete("key")
+			assert.Empty(t, cache.items.expQueue)
+			assert.Zero(t, cache.Len())
+		})
+	}
 }
 
 func Test_Cache_Get(t *testing.T) {
@@ -1020,6 +1051,11 @@ func Test_Cache_Len(t *testing.T) {
 		addExpiredCacheItems(cache, fmt.Sprint(i))
 	}
 	assert.Equal(t, 2, cache.Len())
+
+	cache.Set("permanent", "value", NoTTL)
+	assert.Equal(t, 3, cache.Len())
+	cache.DeleteExpired()
+	assert.Equal(t, 3, cache.Len())
 }
 
 func Test_Cache_Keys(t *testing.T) {
@@ -1653,7 +1689,9 @@ func addCacheItems(c *Cache[string, string], itemFn func(index int, key string) 
 
 		elem := c.items.lru.PushFront(item)
 		c.items.values[key] = elem
-		c.items.expQueue.push(elem)
+		if !item.expiresAt.IsZero() {
+			c.items.expQueue.push(elem)
+		}
 
 		if c.options.maxCost != 0 {
 			c.cost += item.cost
