@@ -728,7 +728,8 @@ func (c *Cache[K, V]) Start() {
 			return
 		case d := <-c.items.timerCh:
 			stop()
-			timer.Reset(d)
+			// A buffered duration may predate Start. Keep the heap's earlier deadline.
+			timer.Reset(min(d, waitDur()))
 		case <-timer.C:
 			c.DeleteExpired()
 			stop()
