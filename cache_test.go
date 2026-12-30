@@ -1686,3 +1686,17 @@ func Test_allocsPerSingleRun_withPausedParallelTest(t *testing.T) {
 	}))
 	runtime.KeepAlive(allocSink)
 }
+
+func Test_Cache_SetCapacityEvictsExpiredBeforeLive(t *testing.T) {
+	cache := New[string, string](WithCapacity[string, string](2))
+	cache.Set("live", "value", NoTTL)
+	cache.Set("expired", "value", 10*time.Millisecond)
+	time.Sleep(30 * time.Millisecond)
+
+	cache.Set("new", "value", NoTTL)
+
+	assert.True(t, cache.Has("live"))
+	assert.True(t, cache.Has("new"))
+	assert.False(t, cache.Has("expired"))
+	assert.Equal(t, 2, cache.Len())
+}

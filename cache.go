@@ -179,6 +179,15 @@ func (c *Cache[K, V]) set(key K, value V, ttl time.Duration) *Item[K, V] {
 	}
 
 	if c.options.capacity != 0 && uint64(len(c.items.values)) >= c.options.capacity {
+		// Expired items are logically absent, so reclaim their slots
+		// before evicting a live item.
+		for uint64(len(c.items.values)) >= c.options.capacity &&
+			!c.items.expQueue.isEmpty() &&
+			c.items.expQueue[0].Value.(*Item[K, V]).isExpiredUnsafe() {
+			c.evict(EvictionReasonExpired, c.items.expQueue[0])
+		}
+	}
+	if c.options.capacity != 0 && uint64(len(c.items.values)) >= c.options.capacity {
 		// delete the oldest item
 		c.evict(EvictionReasonCapacityReached, c.items.lru.Back())
 	}
