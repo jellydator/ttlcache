@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1134,6 +1135,26 @@ func Test_Cache_Cost(t *testing.T) {
 	}
 
 	assert.Equal(t, uint64(10), cache.Cost())
+}
+
+func Test_Cache_StartWithBufferedExpiration(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cache := New[string, string]()
+		cache.Set("key", "value", time.Hour)
+		time.Sleep(45 * time.Minute)
+
+		go cache.Start()
+		synctest.Wait()
+		defer cache.Stop()
+
+		time.Sleep(14 * time.Minute)
+		synctest.Wait()
+		assert.Zero(t, cache.Metrics().Evictions)
+
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		assert.Equal(t, uint64(1), cache.Metrics().Evictions)
+	})
 }
 
 func Test_Cache_Start(t *testing.T) {
